@@ -1,0 +1,456 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Challan Check</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito+Sans:opsz,wght@6..12,400;6..12,600;6..12,700;6..12,800&family=JetBrains+Mono:wght@500&display=swap">
+<style>
+/* Layout: one column — filters, summary strip, one card per captcha check, then the invoice register */
+:root {
+  --bg: #F5F4F8; --surface: #FFFFFF; --line: #E4E1EC; --line-soft: #EEECF3;
+  --ink: #1F1A2E; --muted: #5B5670; --accent: #7A1FA2; --accent-soft: #F3E8FA; --on-accent: #FFFFFF;
+  --pass-fg: #166534; --pass-bg: #DCFCE7; --warn-fg: #92400E; --warn-bg: #FEF3C7;
+  --fail-fg: #991B1B; --fail-bg: #FEE2E2; --wait-fg: #3B3650; --wait-bg: #EEECF3;
+  --font: "Nunito Sans", system-ui, sans-serif; --mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) { :root {
+  --bg: #16131D; --surface: #201C2A; --line: #352F43; --line-soft: #2B2638;
+  --ink: #EEEAF5; --muted: #B3ACC4; --accent: #C68AE6; --accent-soft: #33264A; --on-accent: #1A1022;
+  --pass-fg: #86EFAC; --pass-bg: #163322; --warn-fg: #FCD34D; --warn-bg: #3A2C0E;
+  --fail-fg: #FCA5A5; --fail-bg: #3D1A1A; --wait-fg: #D6D0E2; --wait-bg: #2B2638; color-scheme: dark } }
+
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font-family: var(--font); font-size: 15px; }
+.wrap { max-width: 1120px; margin: 0 auto; padding: 28px max(16px, env(safe-area-inset-right, 0px)) 64px max(16px, env(safe-area-inset-left, 0px));
+  display: flex; flex-direction: column; gap: 24px; }
+header.top { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; align-items: flex-end; }
+h1 { margin: 0; font-size: 28px; font-weight: 800; text-wrap: balance; }
+h2 { margin: 0; font-size: 18px; font-weight: 800; }
+.sub { margin: 4px 0 0; color: var(--muted); line-height: 1.5; }
+.eyebrow { font-size: 12px; font-weight: 800; letter-spacing: .07em; text-transform: uppercase; color: var(--muted); }
+.mono { font-family: var(--mono); font-size: 14px; }
+.num { font-variant-numeric: tabular-nums; }
+
+.filters { display: flex; flex-wrap: wrap; gap: 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 14px 18px; }
+.filters label, label.field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-weight: 800; color: var(--muted); flex: 1 1 200px; min-width: 0; }
+select, input.text { min-height: 44px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; font: inherit; font-size: 15px; font-weight: 700; color: var(--ink); background: var(--bg); }
+
+.summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+.tile { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.tile .big { font-size: 30px; font-weight: 800; line-height: 1.1; }
+.tile .big small { font-size: 15px; font-weight: 700; color: var(--muted); }
+.tile .note { font-size: 13px; color: var(--muted); line-height: 1.45; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.chip { font-size: 12px; font-weight: 700; padding: 3px 9px; border-radius: 999px; background: var(--accent-soft); }
+
+.checks { display: grid; grid-template-columns: repeat(auto-fit, minmax(330px, 1fr)); gap: 16px; align-items: start; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; min-width: 0; }
+.card-head { padding: 16px 20px; display: flex; gap: 12px; align-items: flex-start; border-bottom: 1px solid var(--line-soft); }
+.card-head .t { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.card-body { padding: 16px 20px 20px; display: flex; flex-direction: column; gap: 12px; }
+.dot { width: 32px; height: 32px; border-radius: 50%; flex: 0 0 auto; display: grid; place-items: center; font-weight: 800; border: 2px solid currentColor; }
+.pill { font-size: 12px; font-weight: 800; padding: 4px 10px; border-radius: 999px; white-space: nowrap; flex: 0 0 auto; display: inline-block; }
+[data-tone="pass"] { color: var(--pass-fg); background: var(--pass-bg); }
+[data-tone="warn"] { color: var(--warn-fg); background: var(--warn-bg); }
+[data-tone="fail"] { color: var(--fail-fg); background: var(--fail-bg); }
+[data-tone="wait"] { color: var(--wait-fg); background: var(--wait-bg); }
+.covers { font-size: 13px; color: var(--muted); line-height: 1.5; }
+.msg { margin: 0; line-height: 1.5; }
+.err { margin: 0; line-height: 1.5; color: var(--fail-fg); font-weight: 700; }
+.empty { background: var(--surface); border: 1px dashed var(--line); border-radius: 12px; padding: 20px; color: var(--muted); line-height: 1.5; }
+
+.btn { min-height: 44px; padding: 0 18px; border-radius: 8px; border: 1px solid var(--accent); background: var(--surface); color: var(--accent); font: inherit; font-weight: 800; cursor: pointer; }
+.btn.primary { background: var(--accent); color: var(--on-accent); }
+.btn:disabled { opacity: .5; cursor: not-allowed; }
+.btn:focus-visible, select:focus-visible, input:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+.row { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; }
+.helper { background: var(--warn-bg); color: var(--ink); border-radius: 12px; padding: 16px 20px; display: flex; flex-direction: column; gap: 8px; }
+.helper .steps { margin: 0; padding-left: 20px; line-height: 1.7; }
+.helper a { color: var(--accent); font-weight: 800; }
+.badge-ext { font-size: 12px; font-weight: 800; padding: 4px 10px; border-radius: 999px; }
+.manual { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; border-top: 1px dashed var(--line); padding-top: 12px; }
+.manual a { font-weight: 800; color: var(--accent); min-height: 32px; display: inline-flex; align-items: center; }
+.btn.small { min-height: 32px; padding: 0 10px; font-size: 13px; }
+.captcha-box { border: 1px solid var(--line); border-radius: 10px; background: #fff; padding: 12px; display: flex; justify-content: center; }
+.captcha-box img { display: block; width: 100%; max-width: 300px; height: auto; image-rendering: auto; }
+label.cap { display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-weight: 700; color: var(--muted); flex: 1 1 160px; }
+label.cap input { min-height: 44px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; font: inherit; font-size: 18px; font-weight: 800; letter-spacing: .12em; color: var(--ink); background: var(--bg); }
+
+.tbl-wrap { overflow-x: auto; border: 1px solid var(--line-soft); border-radius: 10px; }
+table { width: 100%; border-collapse: collapse; font-size: 14px; }
+th, td { padding: 10px 12px; text-align: left; vertical-align: top; }
+thead th { background: var(--bg); color: var(--muted); font-size: 12px; font-weight: 800; letter-spacing: .04em; text-transform: uppercase; }
+tbody tr { border-top: 1px solid var(--line-soft); }
+td.r, th.r { text-align: right; }
+tr.total { font-weight: 800; background: var(--accent-soft); }
+.register td:first-child { font-weight: 800; white-space: nowrap; }
+.muted { color: var(--muted); }
+dialog { border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--ink); max-width: 420px; width: calc(100% - 32px); }
+dialog::backdrop { background: rgba(20, 16, 30, .5); }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div>
+      <div class="eyebrow">Apollo EMS · Statutory compliance</div>
+      <h1>Challan Check</h1>
+      <p class="sub" id="scope">Manpower invoices read from EMS. Each PF and ESIC challan is checked on the government website.</p>
+    </div>
+    <div class="row">
+      <label class="field" for="me" style="flex: 0 1 200px">Your name (saved with checks)
+        <input class="text" id="me" autocomplete="name" placeholder="e.g. Rakshit Jain"></label>
+      <a class="btn" href="/extension.zip" style="display: inline-flex; align-items: center; text-decoration: none">Get browser helper</a>
+      <button class="btn" type="button" id="sync-btn">Refresh from EMS</button>
+    </div>
+  </header>
+
+  <section class="helper" id="helper" hidden aria-labelledby="helper-h">
+    <h2 id="helper-h">Install the Challan Check helper to run EPFO searches here</h2>
+    <p class="msg">EPFO only answers searches made from a real browser. The helper is a small Chrome extension that opens EPFO in a background tab of your browser; you still see and type every captcha here.</p>
+    <ol class="steps">
+      <li><a href="/extension.zip">Download the helper</a> and unzip it.</li>
+      <li>In Chrome, open <span class="mono">chrome://extensions</span> and turn on <b>Developer mode</b> (top right).</li>
+      <li>Click <b>Load unpacked</b> and choose the unzipped <span class="mono">challan-check-helper</span> folder.</li>
+      <li>Reload this page.</li>
+    </ol>
+  </section>
+
+  <form class="filters" id="filters" aria-label="Choose invoices">
+    <label for="f-customer">Customer <select id="f-customer"></select></label>
+    <label for="f-warehouse">Warehouse <select id="f-warehouse"></select></label>
+    <label for="f-month">Invoice month <select id="f-month"></select></label>
+    <label for="f-vendor">Vendor <select id="f-vendor"></select></label>
+  </form>
+
+  <section aria-labelledby="sum-h">
+    <h2 id="sum-h" style="margin-bottom: 12px">Before you start</h2>
+    <div class="summary" id="summary"><div class="tile"><span class="eyebrow">Eligible invoices</span><span class="big">…</span><span class="note">Loading invoices</span></div></div>
+  </section>
+
+  <section aria-labelledby="chk-h" style="display: flex; flex-direction: column; gap: 12px">
+    <h2 id="chk-h">Captcha checks</h2>
+    <div class="checks" id="checks"></div>
+  </section>
+
+  <section aria-labelledby="reg-h" style="display: flex; flex-direction: column; gap: 12px">
+    <h2 id="reg-h">Invoices</h2>
+    <div class="tbl-wrap">
+      <table class="register">
+        <thead><tr><th>Invoice</th><th>Warehouse</th><th>Category</th><th class="r">Amount (excl. GST)</th><th>PF TRRN · wage month</th><th>ESIC code · period</th><th>Result</th></tr></thead>
+        <tbody id="register"><tr><td colspan="7" class="muted">Invoices appear here once they load.</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+</div>
+
+<dialog id="key-dialog">
+  <form method="dialog" id="key-form" style="display: flex; flex-direction: column; gap: 12px">
+    <h2 id="key-title">Access key</h2>
+    <p class="msg" id="key-text">Enter the access key your admin gave you.</p>
+    <input class="text" id="key-input" type="password" autocomplete="off" required>
+    <p class="err" id="key-err" hidden></p>
+    <div class="row"><button class="btn primary" type="submit">Continue</button><button class="btn" type="button" id="key-cancel">Cancel</button></div>
+  </form>
+</dialog>
+
+<script>
+(function () {
+  const PORTALS = {
+    epfo: { name: "EPFO", keyLabel: "TRRN", url: "https://unifiedportal-emp.epfindia.gov.in/publicPortal/no-auth/misReport/home/loadSearchTrrnHome", page: "TRRN search" },
+    esic: { name: "ESIC", keyLabel: "employer code", url: "https://portal.esic.gov.in/ESICInsurance1/RevenueOne/MonthlyContribution/eChallan.aspx", page: "e-Challan Payment" }
+  };
+  const ACCOUNTS = [["ac1", "A/c 1"], ["ac2", "A/c 2"], ["ac10", "A/c 10"], ["ac21", "A/c 21"], ["ac22", "A/c 22"], ["total", "Total"]];
+  const GLYPH = { pass: "✓", warn: "!", fail: "✕", wait: "…" };
+  const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+  const MON3 = { JAN: 1, FEB: 2, MAR: 3, APR: 4, MAY: 5, JUN: 6, JUL: 7, AUG: 8, SEP: 9, OCT: 10, NOV: 11, DEC: 12 };
+
+  const store = {
+    get(k, d) { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
+    set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* per-visit only */ } }
+  };
+  const f0 = store.get("cc-filter", {}) || {};
+  /* ---------- the browser helper (Chrome extension) ---------- */
+  const ext = { version: null, waiting: new Map(), seq: 0 };
+  window.addEventListener("message", (ev) => {
+    if (ev.source !== window || !ev.data) return;
+    if (ev.data.cc === "hello") { ext.version = ev.data.version; render(); }
+    if (ev.data.cc === "res" && ext.waiting.has(ev.data.id)) {
+      const { resolve, reject } = ext.waiting.get(ev.data.id); ext.waiting.delete(ev.data.id);
+      ev.data.ok ? resolve(ev.data.data) : reject(ev.data.error || { code: "extension_error", message: "The helper didn’t answer." });
+    }
+  });
+  function extCall(type, payload, timeoutMs = 60000) {
+    return new Promise((resolve, reject) => {
+      const id = "r" + (++ext.seq);
+      ext.waiting.set(id, { resolve, reject });
+      window.postMessage({ cc: "req", id, type, payload }, window.location.origin);
+      setTimeout(() => { if (ext.waiting.delete(id)) reject({ code: "extension_timeout", message: "The helper didn’t answer. Make sure it’s installed and enabled, then reload this page." }); }, timeoutMs);
+    });
+  }
+  extCall("ping", {}, 1500).then((d) => { ext.version = d.version; render(); }).catch(() => { render(); });
+
+  const state = { invoices: [], checks: {}, lastSync: null, live: {}, customer: f0.customer || "", warehouse: f0.warehouse || "", month: f0.month || null, vendor: f0.vendor || "" };
+
+  const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const inr = (n) => "₹" + Number(n || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 });
+  const digits = (s) => String(s == null ? "" : s).replace(/[^\d]/g, "");
+  const monthLabel = (ym) => { const [y, m] = String(ym).split("-"); return MONTHS[+m - 1] ? MONTHS[+m - 1] + " " + y : ym; };
+  const when = (iso) => { try { return new Date(iso).toLocaleString("en-IN", { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit" }); } catch (e) { return iso; } };
+  function challanAge(invMonth, period) {
+    const m = /([A-Za-z]{3})[- ](\d{4})/.exec(period || ""); if (!m) return null;
+    const [y, mo] = invMonth.split("-").map(Number);
+    return y * 12 + mo - (+m[2] * 12 + (MON3[m[1].toUpperCase()] || 0));   // 1 = the expected month
+  }
+
+  /* ---------- server calls ---------- */
+  async function api(path, opts = {}) {
+    const headers = Object.assign({ "Content-Type": "application/json" }, opts.headers || {});
+    const key = store.get("cc-access", ""); if (key) headers["X-Access-Key"] = key;
+    const r = await fetch(path, Object.assign({}, opts, { headers }));
+    let body = null; try { body = await r.json(); } catch (e) { /* empty */ }
+    if (r.status === 401 && body && body.code === "access_key") { await askKey("access"); return api(path, opts); }
+    if (!r.ok) { const d = (body && (body.detail || body)) || {}; throw { code: d.code || "http_" + r.status, message: d.message || "The server answered " + r.status + "." }; }
+    return body;
+  }
+  function askKey(kind) {
+    return new Promise((resolve, reject) => {
+      const dlg = document.getElementById("key-dialog"), input = document.getElementById("key-input");
+      document.getElementById("key-title").textContent = kind === "admin" ? "Admin key" : "Access key";
+      document.getElementById("key-text").textContent = kind === "admin" ? "Refreshing from EMS needs the admin key." : "Enter the access key your admin gave you.";
+      document.getElementById("key-err").hidden = true; input.value = "";
+      dlg.showModal();
+      document.getElementById("key-form").onsubmit = () => { const v = input.value.trim(); if (kind === "access") store.set("cc-access", v); resolve(v); };
+      document.getElementById("key-cancel").onclick = () => { dlg.close(); reject({ code: "cancelled", message: "Cancelled." }); };
+    });
+  }
+
+  /* ---------- filtering ---------- */
+  function inMapping() { return state.invoices.filter((i) => (!state.customer || i.customer === state.customer) && (!state.warehouse || i.warehouse === state.warehouse)); }
+  function shown() { return inMapping().filter((i) => i.month === state.month && (!state.vendor || i.vendor === state.vendor)); }
+  function eligible() { return shown().filter((i) => i.eligible); }
+  function checkList() {
+    const map = new Map();
+    const add = (id, portal, key, inv, doc) => { if (!map.has(id)) map.set(id, { id, portal, key, invoices: [], doc }); const c = map.get(id); c.invoices.push(inv); if (doc && doc.source === "receipt") c.doc = doc; };
+    for (const inv of eligible()) {
+      for (const p of inv.pf || []) if (p.trrn) add("pf-" + p.trrn, "epfo", p.trrn, inv, p);
+      for (const e of inv.esic || []) if (e.code) add("esic-" + e.code, "esic", e.code, inv, e);
+    }
+    return [...map.values()];
+  }
+  const stored = (id) => state.checks[id] || { status: "todo" };
+
+  function renderFilters() {
+    const az = (a, b) => a.localeCompare(b);
+    const opts = (list, cur, label) => list.map((v) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(label ? label(v) : v)}</option>`).join("");
+    const customers = [...new Set(state.invoices.map((i) => i.customer || "—"))].sort(az);
+    if (customers.length === 1) state.customer = customers[0];
+    if (state.customer && !customers.includes(state.customer)) state.customer = "";
+    const warehouses = [...new Set(state.invoices.filter((i) => !state.customer || i.customer === state.customer).map((i) => i.warehouse))].sort(az);
+    if (state.warehouse && !warehouses.includes(state.warehouse)) state.warehouse = "";
+    const mapped = inMapping();
+    const months = [...new Set(state.invoices.map((i) => i.month))].sort().reverse();
+    if (!months.includes(state.month)) state.month = months[0] || null;
+    const vendors = [...new Set(mapped.map((i) => i.vendor))].sort(az);
+    if (state.vendor && !vendors.includes(state.vendor)) state.vendor = "";
+    const inMonth = mapped.filter((i) => i.month === state.month);
+    const n = (list, f) => list.filter(f).length;
+    document.getElementById("f-customer").innerHTML = (customers.length > 1 ? `<option value="">All customers</option>` : "") + opts(customers, state.customer);
+    document.getElementById("f-warehouse").innerHTML = `<option value="">All warehouses (${warehouses.length})</option>` + opts(warehouses, state.warehouse);
+    document.getElementById("f-month").innerHTML = opts(months, state.month, (m) => `${monthLabel(m)} (${n(mapped, (i) => i.month === m)})`);
+    document.getElementById("f-vendor").innerHTML = `<option value="">All vendors here (${inMonth.length})</option>` + opts(vendors, state.vendor, (v) => `${v} (${n(inMonth, (i) => i.vendor === v)})`);
+  }
+
+  /* ---------- rendering ---------- */
+  function verdict(portal, s) {
+    if (s.status === "todo") return { tone: "wait", label: "Captcha needed" };
+    if (s.status === "pass") return { tone: "pass", label: portal === "epfo" ? "Matched" : "None pending" };
+    return { tone: "fail", label: portal === "epfo" ? "Mismatch" : "Challan pending" };
+  }
+
+  function renderSummary() {
+    const all = shown(), el = eligible(), checks = checkList();
+    const locs = [...new Set(el.map((i) => i.warehouse))];
+    const epfo = checks.filter((c) => c.portal === "epfo").length, esic = checks.length - epfo;
+    const done = checks.filter((c) => stored(c.id).status !== "todo").length;
+    const noChallan = all.filter((i) => !i.eligible && !/scanned/i.test(i.reason || "")).length;
+    const scanned = all.filter((i) => !i.eligible && /scanned/i.test(i.reason || "")).length;
+    const sync = state.lastSync ? "read from EMS " + when(state.lastSync.at) : "not yet read from EMS";
+    document.getElementById("scope").textContent = (ext.version ? "Browser helper connected · " : "") + `${state.customer || "All customers"} · ${state.warehouse || "all warehouses"} · ${state.vendor || "all vendors"} · ${state.month ? monthLabel(state.month) : "—"} · ${sync}.`;
+    const skip = [noChallan ? noChallan + " with no challan attached" : "", scanned ? scanned + " scanned, challan not readable" : ""].filter(Boolean).join(" · ");
+    document.getElementById("summary").innerHTML = `
+      <div class="tile"><span class="eyebrow">Eligible invoices</span><span class="big num">${el.length} <small>of ${all.length}</small></span><span class="note">${esc(skip || "Every invoice has a readable challan")}</span></div>
+      <div class="tile"><span class="eyebrow">Warehouses</span><span class="big num">${locs.length}</span><span class="chips">${locs.map((l) => `<span class="chip">${esc(l)}</span>`).join("")}</span></div>
+      <div class="tile"><span class="eyebrow">Captcha inputs needed</span><span class="big num">${checks.length - done} <small>left of ${checks.length}</small></span><span class="note">${epfo} EPFO TRRN · ${esic} ESIC employer code${esic === 1 ? "" : "s"}. One captcha covers every invoice sharing that number.</span></div>
+      <div class="tile"><span class="eyebrow">Value checked</span><span class="big num" style="font-size: 24px">${inr(el.reduce((s, i) => s + (i.amount || 0), 0))}</span><span class="note">Eligible invoices, excluding GST</span></div>`;
+  }
+
+  function resultRows(c, s) {
+    if (c.portal === "epfo") {
+      const r = s.result || {}, ems = c.doc || {};
+      const rows = ACCOUNTS.filter(([k]) => ems[k] != null || r[k] != null).map(([k, label]) => {
+        const a = ems[k], b = r[k], have = b != null && b !== "";
+        const tone = !have || a == null ? "wait" : digits(a) === digits(b) ? "pass" : "fail";
+        return `<tr class="${k === "total" ? "total" : ""}"><th scope="row">${label}</th><td class="r num">${a != null ? "₹" + esc(a) : "—"}</td><td class="r num">${have ? "₹" + esc(b) : "—"}</td><td><span class="pill" data-tone="${tone}">${GLYPH[tone]}</span></td></tr>`;
+      }).join("");
+      return rows ? `<div class="tbl-wrap"><table><thead><tr><th>Account</th><th class="r">EMS document</th><th class="r">EPFO website</th><th>Match</th></tr></thead><tbody>${rows}</tbody></table></div>` : "";
+    }
+    return s.result && s.result.pendingText ? `<div class="tbl-wrap"><pre class="mono" style="margin: 0; padding: 12px; white-space: pre-wrap">${esc(s.result.pendingText)}</pre></div>` : "";
+  }
+
+  function renderChecks() {
+    const list = checkList(), box = document.getElementById("checks");
+    if (!list.length) { box.innerHTML = `<div class="empty">${state.invoices.length ? "No invoice for this selection has a readable PF or ESIC challan, so there is nothing to check." : "Checks appear here once the invoice list loads."}</div>`; return; }
+    box.innerHTML = list.map((c) => {
+      const p = PORTALS[c.portal], s = stored(c.id), v = verdict(c.portal, s), live = state.live[c.id] || {};
+      const busy = live.stage === "loading" || live.stage === "submitting";
+      const invs = c.invoices.map((i) => `${esc(i.invoiceNo)} (${esc(i.warehouse)})`).join(", ");
+      const msg = s.message ? `<p class="msg">${esc(s.message)}</p>` : `<p class="msg muted">Load the captcha, type it here, and the server searches ${p.name} for this ${p.keyLabel}.</p>`;
+      const by = s.checked_at ? `<span class="covers">Checked ${esc(when(s.checked_at))}${s.checked_by ? " · " + esc(s.checked_by) : ""}</span>` : "";
+      const action = live.stage === "captcha" || live.stage === "submitting"
+        ? `<div class="captcha-box"><img alt="Captcha image from ${p.name}" src="${live.image}"></div>
+           <form class="row" data-submit="${esc(c.id)}">
+             <label class="cap" for="cap-${esc(c.id)}">Captcha from the image
+               <input id="cap-${esc(c.id)}" autocomplete="off" autocapitalize="off" spellcheck="false" required maxlength="12"></label>
+             <button class="btn primary" type="submit" ${busy ? "disabled" : ""}>${live.stage === "submitting" ? "Searching…" : "Submit captcha"}</button>
+             <button class="btn" type="button" data-load="${esc(c.id)}" ${busy ? "disabled" : ""}>New captcha</button>
+           </form>`
+        : `<div class="row"><button class="btn ${s.status === "todo" ? "primary" : ""}" type="button" data-load="${esc(c.id)}" ${busy ? "disabled" : ""}>${live.stage === "loading" ? "Opening " + p.name + "…" : s.status === "todo" ? "Load captcha" : "Check again"}</button></div>`;
+      return `<article class="card" aria-labelledby="h-${esc(c.id)}">
+          <div class="card-head"><span class="dot" data-tone="${v.tone}" aria-hidden="true">${GLYPH[v.tone]}</span>
+            <div class="t"><h3 id="h-${esc(c.id)}" style="margin: 0; font-size: 16px; font-weight: 800">${c.portal === "epfo" ? "PF challan amount" : "ESIC challan pending?"}</h3><span class="mono">${p.name} · ${esc(c.key)}</span></div>
+            <span class="pill" data-tone="${v.tone}">${v.label}</span></div>
+          <div class="card-body"><span class="covers">Covers ${c.invoices.length} invoice${c.invoices.length === 1 ? "" : "s"}: ${invs}</span>
+            ${msg}${resultRows(c, s)}${live.error ? `<p class="err" role="alert">${esc(live.error)}</p>` : ""}${action}
+            <div class="manual">
+              <a href="${p.url}" target="_blank" rel="noopener">Check on the ${p.name} website ↗</a>
+              <span class="covers">${p.page} · ${p.keyLabel}</span>
+              <span class="mono">${esc(c.key)}</span>
+              <button class="btn small" type="button" data-copy="${esc(c.key)}">Copy ${p.keyLabel}</button>
+            </div>${by}</div>
+        </article>`;
+    }).join("");
+  }
+
+  function renderRegister() {
+    const body = document.getElementById("register");
+    if (!state.invoices.length) return;
+    const rows = shown().sort((a, b) => (a.vendor + a.invoiceNo).localeCompare(b.vendor + b.invoiceNo));
+    if (!rows.length) { body.innerHTML = '<tr><td colspan="7" class="muted">No invoices for this selection.</td></tr>'; return; }
+    const age = (inv, period) => { const a = challanAge(inv.month, period); return a == null || a === 1 ? "" : ` <span class="pill" data-tone="warn" title="Challan is for ${esc(period)}">${a > 1 ? "Old challan" : "Future month"}</span>`; };
+    body.innerHTML = rows.map((i) => {
+      const cell = !i.eligible ? `<span class="pill" data-tone="wait">Not eligible</span> <span class="covers">${esc(i.reason || "")}</span>`
+        : [...(i.pf || []).map((p) => ["PF", verdict("epfo", stored("pf-" + p.trrn))]), ...(i.esic || []).map((e) => ["ESIC", verdict("esic", stored("esic-" + e.code))])]
+            .map(([n, v]) => `<span class="pill" data-tone="${v.tone}">${n}: ${v.label}</span>`).join(" ");
+      const pf = (i.pf || []).map((p) => `${esc(p.trrn)} <span class="covers">${esc(p.wageMonth || "")}</span>${age(i, p.wageMonth)}`).join("<br>") || "—";
+      const es = (i.esic || []).map((e) => `${esc(e.code)} <span class="covers">${esc(e.period || "")}</span>${age(i, e.period)}`).join("<br>") || "—";
+      const link = i.invoiceUrl ? `<a href="${esc(i.invoiceUrl)}" target="_blank" rel="noopener">${esc(i.invoiceNo)}</a>` : esc(i.invoiceNo);
+      return `<tr><td>${link}<div class="covers" style="font-weight: 600">${esc(i.vendor)}</div></td><td>${esc(i.warehouse)}</td><td>${esc(i.category)}</td><td class="r num">${inr(i.amount)}</td><td class="mono">${pf}</td><td class="mono">${es}</td><td>${cell}</td></tr>`;
+    }).join("");
+  }
+
+  function render() {
+    // Show install steps only when there are EPFO checks and no helper
+    document.getElementById("helper").hidden = !!ext.version || !checkList().some((c) => c.portal === "epfo");
+    renderFilters(); renderSummary(); renderChecks(); renderRegister();
+  }
+  function setLive(id, patch) { state.live[id] = Object.assign({}, state.live[id], patch); renderChecks(); }
+
+  /* ---------- actions ---------- */
+  async function load() {
+    const d = await api("/api/data");
+    state.invoices = d.invoices; state.checks = d.checks; state.lastSync = d.lastSync;
+    render();
+  }
+
+  // With the helper, searches run in the user's own browser; without it, ESIC uses the server
+  // relay and EPFO (which refuses server requests) points to the helper or the website.
+  async function loadCaptcha(c) {
+    const old = state.live[c.id] || {};
+    if (old.via === "ext" && old.session) extCall("cancel", { session: old.session }).catch(() => {});
+    setLive(c.id, { stage: "loading", error: null });
+    try {
+      let r, via;
+      if (ext.version) { r = await extCall("start", { portal: c.portal, key: c.key }); via = "ext"; }
+      else if (c.portal === "esic") { r = await api("/api/captcha/start", { method: "POST", body: JSON.stringify({ portal: c.portal, key: c.key }) }); via = "server"; }
+      else throw { message: "EPFO searches need the Challan Check helper in your browser (see the steps at the top), or use the EPFO website link below." };
+      setLive(c.id, { stage: "captcha", session: r.session, image: r.image, via });
+      const input = document.getElementById("cap-" + c.id); if (input) input.focus();
+    } catch (e) { setLive(c.id, { stage: "idle", error: e.message }); }
+  }
+
+  async function submitCaptcha(c, answer) {
+    const live = state.live[c.id] || {};
+    setLive(c.id, { stage: "submitting", error: null });
+    try {
+      const by = store.get("cc-me", "");
+      let rec;
+      if (live.via === "ext") {
+        const r = await extCall("submit", { session: live.session, captcha: answer });
+        rec = await api("/api/checks/record", { method: "POST", body: JSON.stringify({ portal: c.portal, key: c.key, result: r.result, checkedBy: by }) });
+      } else {
+        rec = await api("/api/captcha/submit", { method: "POST", body: JSON.stringify({ session: live.session, captcha: answer, checkedBy: by }) });
+      }
+      state.checks[c.id] = rec;
+      setLive(c.id, { stage: "idle", image: null, session: null });
+      render();
+    } catch (e) {
+      // A wrong or expired captcha can't be retried: the portal needs a fresh one
+      setLive(c.id, { stage: "idle", image: null, session: null, error: e.message });
+      if (e.code === "captcha_wrong" || e.code === "captcha_expired") loadCaptcha(c).then(() => setLive(c.id, { error: e.message }));
+    }
+  }
+
+  document.addEventListener("click", async (ev) => {
+    const cp = ev.target.closest("[data-copy]");
+    if (cp) {
+      const v = cp.getAttribute("data-copy"), label = cp.textContent;
+      try { await navigator.clipboard.writeText(v); cp.textContent = "Copied"; }
+      catch (e) { const s = cp.previousElementSibling; if (s) window.getSelection().selectAllChildren(s); cp.textContent = "Selected — press Ctrl+C"; }
+      setTimeout(() => { cp.textContent = label; }, 2000);
+      return;
+    }
+    const b = ev.target.closest("[data-load]"); if (!b) return;
+    const c = checkList().find((x) => x.id === b.getAttribute("data-load")); if (c) loadCaptcha(c);
+  });
+  document.addEventListener("submit", (ev) => {
+    const f = ev.target.closest("[data-submit]"); if (!f) return;
+    ev.preventDefault();
+    const c = checkList().find((x) => x.id === f.getAttribute("data-submit")), v = (f.querySelector("input") || {}).value || "";
+    if (c && v.trim()) submitCaptcha(c, v.trim());
+  });
+  document.getElementById("filters").addEventListener("change", (ev) => {
+    const id = ev.target.id, v = ev.target.value;
+    if (id === "f-customer") { state.customer = v; state.warehouse = ""; state.vendor = ""; }
+    if (id === "f-warehouse") { state.warehouse = v; state.vendor = ""; }
+    if (id === "f-month") state.month = v;
+    if (id === "f-vendor") state.vendor = v;
+    store.set("cc-filter", { customer: state.customer, warehouse: state.warehouse, month: state.month, vendor: state.vendor });
+    render();
+  });
+  document.getElementById("filters").addEventListener("submit", (ev) => ev.preventDefault());
+  const me = document.getElementById("me");
+  me.value = store.get("cc-me", "");
+  me.addEventListener("change", () => store.set("cc-me", me.value.trim()));
+  document.getElementById("sync-btn").addEventListener("click", async (ev) => {
+    const btn = ev.currentTarget;
+    let key; try { key = await askKey("admin"); } catch (e) { return; }
+    btn.disabled = true; btn.textContent = "Reading EMS…";
+    try { const r = await api("/api/admin/sync", { method: "POST", headers: { "X-Admin-Key": key } }); await load(); btn.textContent = `Refreshed: ${r.invoices} invoice lines`; }
+    catch (e) { btn.textContent = "Refresh from EMS"; alertBox(e.message); }
+    finally { btn.disabled = false; setTimeout(() => { btn.textContent = "Refresh from EMS"; }, 6000); }
+  });
+  function alertBox(text) {
+    const p = document.createElement("p"); p.className = "err"; p.setAttribute("role", "alert"); p.textContent = text;
+    document.querySelector("header.top").after(p); setTimeout(() => p.remove(), 10000);
+  }
+
+  load().catch((e) => { document.getElementById("register").innerHTML = `<tr><td colspan="7" class="err">${esc(e.message || "Couldn’t load invoices.")}</td></tr>`; });
+})();
+</script>
+</body>
+</html>

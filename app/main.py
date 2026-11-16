@@ -1,0 +1,186 @@
+"""Challan Check web app: API + single-page UI."""
+import re
+import threading
+import time
+from typing import Literal
+
+from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel, Field
+
+from . import config, db, ems, portals
+
+app = FastAPI(title="Challan Check", docs_url=None, redoc_url=None)
+STATIC = config.BASE_DIR / "app" / "static"
+ACCOUNTS = ["ac1", "ac2", "ac10", "ac21", "ac22", "total"]
+
+
+@app.middleware("http")
+async def access_key(request: Request, call_next):
+    # Optional shared key for the whole app; the page sends it as a header after asking once
+    if config.ACCESS_KEY and request.url.path.startswith("/api/") and request.url.path not in ("/api/health",):
+        if request.headers.get("x-access-key") != config.ACCESS_KEY:
+            return JSONResponse({"code": "access_key", "message": "Enter the access key to use Challan Check."}, status_code=401)
+    return await call_next(request)
+
+
+@app.get("/")
+def index():
+    return FileResponse(STATIC / "index.html")
+
+
+@app.get("/api/health")
+def health():
+    return {"ok": True, "accessKey": bool(config.ACCESS_KEY)}
+
+
+@app.get("/api/data")
+def data():
+    return {"invoices": db.invoices(), "checks": db.checks(), "lastSync": db.last_sync()}
+
+
+class StartBody(BaseModel):
+    portal: Literal["epfo", "esic"]
+    key: str = Field(min_length=10, max_length=20)
+
+
+class SubmitBody(BaseModel):
+    session: str = Field(min_length=10, max_length=64)
+    captcha: str = Field(min_length=1, max_length=12)
+    checkedBy: str = Field(default="", max_length=80)
+
+
+def _key_ok(portal, key):
+    return re.fullmatch(r"\d{13}", key) if portal == "epfo" else re.fullmatch(r"\d{17}", key)
+
+
+def _fail(e: portals.PortalError, status=400):
+    raise HTTPException(status_code=status, detail={"code": e.code, "message": e.message})
+
+
+@app.post("/api/captcha/start")
+def captcha_start(body: StartBody):
+    if not _key_ok(body.portal, body.key):
+        raise HTTPException(400, {"code": "bad_key", "message": "That isn’t a valid %s." % ("TRRN" if body.portal == "epfo" else "ESIC employer code")})
+    try:
+        sid, image = portals.start(body.portal, body.key)
+    except portals.PortalError as e:
+        _fail(e, 502 if e.code == "portal_unreachable" else 400)
+    return {"session": sid, "image": image, "expiresIn": config.CAPTCHA_TTL_SECONDS}
+
+
+def _ems_pf(trrn):
+    # Amounts on the EMS document for this TRRN (prefer a full payment receipt)
+    best = None
+    for inv in db.invoices():
+        for p in inv.get("pf") or []:
+            if p.get("trrn") == trrn and (best is None or p.get("source") == "receipt"):
+                best = p
+    return best or {}
+
+
+@app.post("/api/captcha/submit")
+def captcha_submit(body: SubmitBody):
+    s = portals._sessions.get(body.session)
+    portal, key = (s["portal"], s["key"]) if s else (None, None)
+    try:
+        result = portals.submit(body.session, body.captcha.strip())
+    except portals.PortalError as e:
+        _fail(e, 502 if e.code == "portal_unreachable" else 400)
+    return _record(portal, key, result, body.checkedBy)
+
+
+class RecordBody(BaseModel):
+    portal: Literal["epfo", "esic"]
+    key: str = Field(min_length=10, max_length=20)
+    result: dict
+    checkedBy: str = Field(default="", max_length=80)
+
+
+@app.post("/api/checks/record")
+def record_from_browser(body: RecordBody):
+    """Result of a search the user ran in their own browser through the Challan Check extension."""
+    if not _key_ok(body.portal, body.key):
+        raise HTTPException(400, {"code": "bad_key", "message": "That isn’t a valid TRRN or employer code."})
+    if body.portal == "epfo":
+        try:
+            result = portals.epfo_from_pairs(body.result.get("pairs"))
+        except portals.PortalError as e:
+            _fail(e)
+    else:
+        r = body.result
+        result = {"none": bool(r.get("none")), "employer": str(r.get("employer") or "")[:200] or None,
+                  "message": str(r.get("message") or "")[:300], "pendingText": str(r.get("pendingText") or "")[:1500]}
+    return _record(body.portal, body.key, result, body.checkedBy, via="browser")
+
+
+def _record(portal, key, result, checked_by, via="server"):
+    if portal == "epfo":
+        ems_doc = _ems_pf(key)
+        keys = [k for k in ACCOUNTS if ems_doc.get(k) is not None]
+        digits = lambda v: re.sub(r"\D", "", str(v or ""))
+        same = bool(keys) and all(digits(ems_doc[k]) == digits(result.get(k)) for k in keys)
+        ok = same and "payment confirmed" in (result.get("challanStatus") or "").lower()
+        msg = "%s on EPFO · %s · wage month %s · credited %s. %s" % (
+            result.get("challanStatus") or "Status unknown", result.get("establishment") or "", result.get("wageMonth") or "—",
+            result.get("credited") or "—", "Every account on the EMS document equals EPFO’s." if same else "At least one amount differs from the EMS document.")
+        status = "pass" if ok else "fail"
+    else:
+        status = "pass" if result.get("none") else "fail"
+        msg = ("No online challan pending for %s." if result.get("none") else "ESIC lists a pending challan for %s.") % (result.get("employer") or "this employer")
+    check_id = ("pf-" if portal == "epfo" else "esic-") + key
+    db.save_check(check_id, portal, key, status, msg, dict(result, via=via), checked_by)
+    return db.checks()[check_id]
+
+
+@app.get("/extension.zip")
+def extension_zip(request: Request):
+    # The browser helper, zipped for "Load unpacked" after extracting. The manifest is set up
+    # for the address it was downloaded from, so it works wherever this app is hosted.
+    import io
+    import json
+    import zipfile
+    from fastapi.responses import Response
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        for f in (config.BASE_DIR / "extension").iterdir():
+            if not f.is_file():
+                continue
+            if f.name == "manifest.json":
+                m = json.loads(f.read_text(encoding="utf-8"))
+                here = "%s://%s/*" % (request.url.scheme, request.url.hostname)
+                matches = m["content_scripts"][0]["matches"]
+                if here not in matches:
+                    matches.append(here)
+                z.writestr("challan-check-helper/manifest.json", json.dumps(m, indent=2))
+            else:
+                z.write(f, "challan-check-helper/" + f.name)
+    return Response(buf.getvalue(), media_type="application/zip",
+                    headers={"Content-Disposition": 'attachment; filename="challan-check-helper.zip"'})
+
+
+@app.post("/api/admin/sync")
+def admin_sync(x_admin_key: str = Header(default="")):
+    if not config.ADMIN_KEY or x_admin_key != config.ADMIN_KEY:
+        raise HTTPException(403, {"code": "admin_key", "message": "Only an admin can refresh invoices from EMS."})
+    try:
+        n = ems.sync()
+    except Exception as e:
+        raise HTTPException(502, {"code": "sync_failed", "message": str(e)})
+    return {"invoices": n, "lastSync": db.last_sync()}
+
+
+def _scheduler():
+    while True:
+        time.sleep(config.SYNC_EVERY_HOURS * 3600)
+        try:
+            ems.sync()
+        except Exception as e:  # keep the last good data; the error shows in the server log
+            print("Scheduled EMS sync failed:", e, flush=True)
+
+
+@app.on_event("startup")
+def startup():
+    db.con()
+    if config.SYNC_EVERY_HOURS > 0:
+        threading.Thread(target=_scheduler, daemon=True).start()

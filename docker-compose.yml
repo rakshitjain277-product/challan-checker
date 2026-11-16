@@ -1,0 +1,34 @@
+# Challan Check on one server: the app, plus Caddy in front for HTTPS.
+#   docker compose up -d --build
+services:
+  app:
+    build: .
+    env_file: .env
+    environment:
+      DATA_DIR: /srv/data
+    volumes:
+      - app-data:/srv/data
+    restart: unless-stopped
+    expose:
+      - "8000"
+
+  caddy:
+    image: caddy:2.8
+    depends_on: [app]
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      # A domain name (e.g. challan-check.apollosupplychain.com) gets HTTPS automatically.
+      # Leave as :80 to serve plain HTTP on the server's IP address.
+      SITE_ADDRESS: ${SITE_ADDRESS:-:80}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    restart: unless-stopped
+
+volumes:
+  app-data:
+  caddy-data:
+  caddy-config:
