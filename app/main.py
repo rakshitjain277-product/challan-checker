@@ -8,7 +8,7 @@ from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
-from . import config, db, ems, portals
+from . import config, db, ems, ocr, portals
 
 app = FastAPI(title="Challan Check", docs_url=None, redoc_url=None)
 STATIC = config.BASE_DIR / "app" / "static"
@@ -131,6 +131,19 @@ def _record(portal, key, result, checked_by, via="server"):
     check_id = ("pf-" if portal == "epfo" else "esic-") + key
     db.save_check(check_id, portal, key, status, msg, dict(result, via=via), checked_by)
     return db.checks()[check_id]
+
+
+class OcrBody(BaseModel):
+    image: str = Field(min_length=20, max_length=12_000_000)  # base64 or data: URL, up to ~8 MB of image
+
+
+@app.post("/api/ocr")
+def read_image(body: OcrBody):
+    """Text in an image the user uploaded or pasted, read on this server with RapidOCR."""
+    try:
+        return ocr.read(ocr.decode(body.image))
+    except ocr.OcrError as e:
+        raise HTTPException(400, {"code": e.code, "message": e.message})
 
 
 @app.get("/extension.zip")
