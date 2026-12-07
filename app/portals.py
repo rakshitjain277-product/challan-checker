@@ -178,7 +178,7 @@ def _parse_epfo(page):
                 if m and f not in out:
                     out[f] = m.group(1).strip()
     if "challanStatus" not in out:
-        if re.search(r"no record|not found|invalid trrn|does not exist", flat, re.I):
+        if re.search(r"no details found|no record|not found|invalid trrn|does not exist", flat, re.I):
             raise PortalError("not_found", "EPFO has no challan with this TRRN.")
         _save_reply("epfo", page)
         raise PortalError("unexpected_reply", "EPFO returned something unexpected. Load a new captcha and try again.")

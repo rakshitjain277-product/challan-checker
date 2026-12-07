@@ -1,4 +1,5 @@
 """Read manpower invoices from EMS and pull PF / ESIC challan details out of their PDFs."""
+import calendar
 import re
 import urllib.parse
 from datetime import date
@@ -26,8 +27,7 @@ def _headers():
 
 def fetch_invoices(date_from, date_to):
     """All invoice headers (with line items) whose invoice month falls in [date_from, date_to]."""
-    body = [{"key": "MAPPING_IN", "value": config.EMS_MAPPINGS},
-            {"key": "EXPENSE_IN", "value": config.EMS_EXPENSE_IDS},
+    body = [{"key": "EXPENSE_IN", "value": config.EMS_EXPENSE_IDS},
             {"key": "FROM_DATE", "dateTimeValue": date_from + " 00:00:00 +0530"},
             {"key": "TO_DATE", "dateTimeValue": date_to + " 00:00:00 +0530"}]
     out, page = [], 0
@@ -114,6 +114,11 @@ def _download(url, path):
         path.write_bytes(r.content)
 
 
+def _iso(v):
+    m = re.match(r"(\d{2})-(\d{2})-(\d{4})(?:\s+(\d{2}:\d{2}))?", str(v or ""))
+    return "%s-%s-%s%s" % (m.group(3), m.group(2), m.group(1), "T" + m.group(4) if m.group(4) else "") if m else None
+
+
 def _line_doc(inv, li):
     lid = "%d-%d" % (inv["id"], li["id"])
     d = {"id": lid, "emsId": inv["id"], "invoiceNo": li.get("invoiceNumber"), "customer": inv.get("accountName"),
@@ -121,6 +126,8 @@ def _line_doc(inv, li):
          "vendor": " ".join((inv.get("vendorName") or "").split()), "vendorId": inv.get("vendorId"),
          "month": inv["invoiceMonth"][6:10] + "-" + inv["invoiceMonth"][3:5], "category": li.get("expenseSubCategory") or "",
          "amount": li.get("amount"), "approval": inv.get("approvalStatus"), "invoiceUrl": li.get("invoiceUrl"),
+         # When the vendor uploaded the bill on EMS ("10-11-2026 23:57:00 +0530"), kept as an ISO date for the deadline check
+         "uploadedAt": _iso(inv.get("createdAt") or li.get("createdAt")),
          "pf": [], "esic": []}
     try:
         path = config.PDF_DIR / (lid + ".pdf")
@@ -135,16 +142,34 @@ def _line_doc(inv, li):
     return d
 
 
+def _months_between(date_from, date_to):
+    """Invoice months (YYYY-MM) from one dd-mm-yyyy date to another, both included."""
+    y, m = int(date_from[6:10]), int(date_from[3:5])
+    end = (int(date_to[6:10]), int(date_to[3:5]))
+    out = []
+    while (y, m) <= end:
+        out.append("%04d-%02d" % (y, m))
+        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    return out
+
+
+def month_range(ym):
+    """dd-mm-yyyy first and last day of an invoice month given as YYYY-MM."""
+    y, m = int(ym[:4]), int(ym[5:7])
+    return "01-%02d-%04d" % (m, y), "%02d-%02d-%04d" % (calendar.monthrange(y, m)[1], m, y)
+
+
 def sync(date_from=None, date_to=None):
-    """Re-read EMS and replace the stored invoice list. Returns the number of invoice lines."""
+    """Re-read EMS for the invoice months in [date_from, date_to] and replace only those months;
+    invoices of earlier syncs for other months are kept. Returns the number of invoice lines read."""
     date_from = date_from or config.SYNC_FROM
     if not date_to:
         t = date.today()
-        date_to = "%02d-%02d-%04d" % (28 if t.month == 2 else 30 if t.month in (4, 6, 9, 11) else 31, t.month, t.year)
+        date_to = "%02d-%02d-%04d" % (calendar.monthrange(t.year, t.month)[1], t.month, t.year)
     rows = fetch_invoices(date_from, date_to)
     config.PDF_DIR.mkdir(parents=True, exist_ok=True)
     items = [(inv, li) for inv in rows for li in inv.get("invoiceLineItems") or [] if li.get("invoiceUrl")]
     with ThreadPoolExecutor(6) as ex:
         docs = list(ex.map(lambda a: _line_doc(*a), items))
-    db.replace_invoices(docs, note="%s to %s" % (date_from, date_to))
+    db.replace_invoices(docs, _months_between(date_from, date_to), note="%s to %s" % (date_from, date_to))
     return len(docs)

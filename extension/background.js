@@ -70,6 +70,8 @@ function epfoSubmit(answer) {
         });
         return resolve({ result: { pairs } });
       }
+      // No challan behind this TRRN: a real answer (the challan is pending), not an error
+      if (now !== before && /no details found|no record|invalid trrn|does not exist/i.test(text)) return resolve({ result: { notFound: true, message: text.trim().slice(0, 200) } });
       if (now !== before && text.trim() && Date.now() - started > 3000) return resolve({ error: { code: "unexpected_reply", message: "EPFO answered: " + text.trim().slice(0, 200) } });
       if (Date.now() - started > 25000) return resolve({ error: { code: "portal_unreachable", message: "EPFO didn’t answer in time. Load a new captcha and try again." } });
       setTimeout(tick, 300);

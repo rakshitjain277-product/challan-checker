@@ -27,7 +27,6 @@ PDF_DIR = DATA_DIR / "pdfs"
 EMS_BASE = os.environ.get("EMS_BASE", "https://ems.apollosupplychain.com")
 EMS_TOKEN = os.environ.get("EMS_TOKEN", "")            # Bearer token of a read-only EMS account
 EMS_SESSION_ID = os.environ.get("EMS_SESSION_ID", "")  # X-Session-Id cookie, if EMS needs it
-EMS_MAPPINGS = os.environ.get("EMS_MAPPINGS", "84,88,117,119,124,160,161,162,175,383,409,421,425")
 EMS_EXPENSE_IDS = os.environ.get("EMS_EXPENSE_IDS", "5")  # 5 = Manpower
 SYNC_FROM = os.environ.get("SYNC_FROM", "01-04-2026")    # dd-mm-yyyy, start of the invoice-month range
 SYNC_EVERY_HOURS = float(os.environ.get("SYNC_EVERY_HOURS", "0"))  # 0 = only on demand

@@ -4,11 +4,11 @@ import threading
 import time
 from typing import Literal
 
-from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, Field
 
-from . import config, db, ems, ocr, portals
+from . import compliance, config, db, ems, exports, ocr, portals
 
 app = FastAPI(title="Challan Check", docs_url=None, redoc_url=None)
 STATIC = config.BASE_DIR / "app" / "static"
@@ -36,7 +36,62 @@ def health():
 
 @app.get("/api/data")
 def data():
-    return {"invoices": db.invoices(), "checks": db.checks(), "lastSync": db.last_sync()}
+    return {"invoices": db.invoices(), "checks": db.checks(), "lastSync": db.last_sync(),
+            "ecr": db.ecr_results(), "wageMap": db.wage_map()}
+
+
+class EcrResultBody(BaseModel):
+    kind: Literal["pf", "esic"]
+    month: str = Field(pattern=r"^\d{4}-\d{2}$")      # invoice month
+    wageMonth: str = Field(default="", max_length=40)
+    customer: str = Field(default="", max_length=200)
+    warehouse: str = Field(min_length=1, max_length=200)
+    vendor: str = Field(min_length=1, max_length=200)
+    wageName: str = Field(min_length=1, max_length=255)
+    mapKeys: list[str] = Field(default=[], max_length=4)
+    summary: dict
+    info: dict = {}
+    rows: list = Field(default=[], max_length=20000)
+    checkedBy: str = Field(default="", max_length=80)
+
+
+@app.post("/api/ecr-results")
+def save_ecr_result(body: EcrResultBody):
+    """Link one wage sheet's ECR check to a location + vendor so the compliance summary shows it."""
+    rec = body.model_dump()
+    saved = db.save_ecr(rec, body.checkedBy)
+    db.remember_wage_map([k[:200] for k in body.mapKeys], body.customer, body.warehouse, body.vendor)
+    return saved
+
+
+@app.get("/api/ecr-results/{rid:path}")
+def get_ecr_result(rid: str):
+    r = db.ecr_result(rid)
+    if not r:
+        raise HTTPException(404, {"code": "not_found", "message": "That ECR result is no longer saved."})
+    return r
+
+
+@app.get("/api/export/{what}")
+def export_excel(what: Literal["pending-ids", "missing-in-ecr"], month: str, customer: list[str] = Query(default=[])):
+    """Excel for HR from the saved ECR results of one invoice month: a summary, every employee, and a sheet per vendor."""
+    from fastapi.responses import Response
+    if not re.fullmatch(r"\d{4}-\d{2}", month):
+        raise HTTPException(400, {"code": "bad_month", "message": "Pick an invoice month."})
+    customers = sorted({c[:200] for c in customer if c})   # none: all customers
+    data, n = (exports.pending_ids if what == "pending-ids" else exports.missing_in_ecr)(month, customers)
+    scope = customers[0] if len(customers) == 1 else "%d customers" % len(customers) if customers else ""
+    name = "%s - %s%s.xlsx" % ("UAN-ESIC IP pending" if what == "pending-ids" else "Missing in PF-ESIC ECR",
+                               exports.service_label(month), " - " + re.sub(r"[^A-Za-z0-9 .-]", "", scope)[:40] if scope else "")
+    return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": 'attachment; filename="%s"' % name, "X-Rows": str(n), "Access-Control-Expose-Headers": "X-Rows"})
+
+
+@app.delete("/api/ecr-results/{rid:path}")
+def delete_ecr_result(rid: str):
+    if not db.delete_ecr(rid):
+        raise HTTPException(404, {"code": "not_found", "message": "That ECR result is no longer saved."})
+    return {"ok": True}
 
 
 class StartBody(BaseModel):
@@ -86,7 +141,9 @@ def captcha_submit(body: SubmitBody):
     try:
         result = portals.submit(body.session, body.captcha.strip())
     except portals.PortalError as e:
-        _fail(e, 502 if e.code == "portal_unreachable" else 400)
+        if not (e.code == "not_found" and portal == "epfo"):
+            _fail(e, 502 if e.code == "portal_unreachable" else 400)
+        result = {"notFound": True, "message": e.message}
     return _record(portal, key, result, body.checkedBy)
 
 
@@ -102,7 +159,9 @@ def record_from_browser(body: RecordBody):
     """Result of a search the user ran in their own browser through the Challan Check extension."""
     if not _key_ok(body.portal, body.key):
         raise HTTPException(400, {"code": "bad_key", "message": "That isn’t a valid TRRN or employer code."})
-    if body.portal == "epfo":
+    if body.portal == "epfo" and body.result.get("notFound"):
+        result = {"notFound": True, "message": str(body.result.get("message") or "")[:300]}
+    elif body.portal == "epfo":
         try:
             result = portals.epfo_from_pairs(body.result.get("pairs"))
         except portals.PortalError as e:
@@ -115,7 +174,12 @@ def record_from_browser(body: RecordBody):
 
 
 def _record(portal, key, result, checked_by, via="server"):
-    if portal == "epfo":
+    if portal == "epfo" and result.get("notFound"):
+        # EPFO has no challan for this TRRN: the PF payment isn't confirmed, so it is a non-compliance (shown as "Pending")
+        status = "fail"
+        msg = "Challan pending: EPFO has no challan with this TRRN%s, so the PF payment isn’t confirmed. Non-compliance for this vendor and location." % (
+            " (EPFO said: “%s”)" % result["message"] if result.get("message") else "")
+    elif portal == "epfo":
         ems_doc = _ems_pf(key)
         keys = [k for k in ACCOUNTS if ems_doc.get(k) is not None]
         digits = lambda v: re.sub(r"\D", "", str(v or ""))
@@ -146,6 +210,120 @@ def read_image(body: OcrBody):
         raise HTTPException(400, {"code": e.code, "message": e.message})
 
 
+class UploadedFile(BaseModel):
+    name: str = Field(default="", max_length=255)
+    data: str = Field(min_length=20, max_length=56_000_000)  # base64 or data: URL, up to 40 MB of file
+
+
+class ComplianceBody(BaseModel):
+    wage: UploadedFile
+    ecr: UploadedFile
+
+
+@app.post("/api/sheet/preview")
+def sheet_preview(body: UploadedFile):
+    """A wage sheet's cells, sheet by sheet, so it can be looked at in the browser without Excel. Nothing is stored."""
+    try:
+        return compliance.preview_workbook(compliance.decode(body.data, "file"), body.name)
+    except compliance.ComplianceError as e:
+        raise HTTPException(400, {"code": e.code, "message": e.message})
+
+
+@app.post("/api/compliance/{kind}")
+def employee_compliance(kind: Literal["pf", "esic"], body: ComplianceBody):
+    """Employee-wise comparison of the wage sheet with the PF or ESIC ECR. Nothing is stored."""
+    label = "PF ECR" if kind == "pf" else "ESIC ECR"
+    try:
+        wage = compliance.read_wage_sheet(compliance.decode(body.wage.data, "wage sheet"), body.wage.name)
+        raw = compliance.decode(body.ecr.data, label)
+        if kind == "pf":
+            return compliance.check_pf(wage, compliance.read_pf_ecr(raw))
+        return compliance.check_esic(wage, compliance.read_esic_ecr(raw))
+    except compliance.ComplianceError as e:
+        raise HTTPException(400, {"code": e.code, "message": e.message})
+
+
+# Whole-folder runs: ECRs are parsed into an in-memory pool per run (never written to disk),
+# then each wage sheet is checked against every ECR at once. Runs expire after an hour.
+_batches: dict = {}
+_batch_lock = threading.Lock()
+BATCH_TTL = 3600
+
+
+class BatchFile(UploadedFile):
+    batch: str = Field(pattern=r"^[A-Za-z0-9-]{8,64}$")
+
+
+def _batch(batch_id, create=False):
+    now = time.time()
+    with _batch_lock:
+        for k in [k for k, v in _batches.items() if now - v["at"] > BATCH_TTL]:
+            del _batches[k]
+        b = _batches.get(batch_id)
+        if b is None and create:
+            if len(_batches) >= 50:
+                oldest = min(_batches, key=lambda k: _batches[k]["at"])
+                del _batches[oldest]
+            b = _batches[batch_id] = {"pool": compliance.Pool(), "at": now, "lock": threading.Lock()}
+        if b is None:
+            raise HTTPException(404, {"code": "batch_expired", "message": "This folder check expired. Run it again."})
+        b["at"] = now
+        return b
+
+
+@app.post("/api/batch/ecr")
+def batch_ecr(body: BatchFile):
+    """Add one PDF from the ECR folder to the run's pool. Challans and other PDFs are skipped."""
+    b = _batch(body.batch, create=True)
+    try:
+        raw = compliance.decode(body.data, "PDF")
+        kind, parsed = compliance.read_ecr(raw)
+    except compliance.ComplianceError as e:
+        return {"name": body.name, "kind": None, "skipped": e.message}
+    if not kind:
+        return {"name": body.name, "kind": None, "skipped": parsed}
+    with b["lock"]:
+        r = b["pool"].add(kind, body.name, parsed)
+    return dict(r, name=body.name)
+
+
+@app.post("/api/batch/wage")
+def batch_wage(body: BatchFile):
+    """Check one wage sheet against every ECR pooled in this run."""
+    b = _batch(body.batch)
+    try:
+        wage = compliance.read_wage_sheet(compliance.decode(body.data, "wage sheet"), body.name)
+    except compliance.ComplianceError as e:
+        return {"name": body.name, "error": e.message}
+    pool = b["pool"]
+    with b["lock"]:
+        pf = compliance.check_pf(wage, pool.ecr("pf")) if pool.has("pf") else None
+        esic = compliance.check_esic(wage, pool.ecr("esic")) if pool.has("esic") else None
+    return {"name": body.name, "pf": pf, "esic": esic}
+
+
+# The last bulk run is kept on the server, so wage sheets not yet linked to a location survive a page reload
+@app.post("/api/bulk-runs")
+async def save_bulk_run(request: Request):
+    body = await request.json()
+    run_id, doc = str(body.get("id") or ""), body.get("doc")
+    if not re.fullmatch(r"[A-Za-z0-9-]{8,64}", run_id) or not isinstance(doc, dict) or not isinstance(doc.get("sheets"), list):
+        raise HTTPException(400, {"code": "bad_run", "message": "That bulk run couldn’t be saved."})
+    db.save_bulk_run(run_id, str(body.get("title") or "")[:200], doc, str(body.get("checkedBy") or "")[:80])
+    return {"ok": True}
+
+
+@app.get("/api/bulk-runs/latest")
+def latest_bulk_run():
+    return db.latest_bulk_run() or {}
+
+
+@app.delete("/api/bulk-runs/{run_id}")
+def delete_bulk_run(run_id: str):
+    db.delete_bulk_run(run_id)
+    return {"ok": True}
+
+
 @app.get("/extension.zip")
 def extension_zip(request: Request):
     # The browser helper, zipped for "Load unpacked" after extracting. The manifest is set up
@@ -173,11 +351,14 @@ def extension_zip(request: Request):
 
 
 @app.post("/api/admin/sync")
-def admin_sync(x_admin_key: str = Header(default="")):
+def admin_sync(month: str = "", x_admin_key: str = Header(default="")):
+    """Re-read EMS. With month=YYYY-MM only that invoice month is fetched; other months stay as stored."""
     if not config.ADMIN_KEY or x_admin_key != config.ADMIN_KEY:
         raise HTTPException(403, {"code": "admin_key", "message": "Only an admin can refresh invoices from EMS."})
+    if month and not re.fullmatch(r"\d{4}-(0[1-9]|1[0-2])", month):
+        raise HTTPException(400, {"code": "bad_month", "message": "Pick a valid invoice month."})
     try:
-        n = ems.sync()
+        n = ems.sync(*ems.month_range(month)) if month else ems.sync()
     except Exception as e:
         raise HTTPException(502, {"code": "sync_failed", "message": str(e)})
     return {"invoices": n, "lastSync": db.last_sync()}
