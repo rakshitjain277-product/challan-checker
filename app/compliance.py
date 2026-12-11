@@ -349,8 +349,40 @@ def read_wage_sheet(raw, filename=""):
     title = lambda j: _clean(header[j]) if j < len(header) else "column %d" % (j + 1)
     used = {k: (" + ".join(title(j) for j in v) if isinstance(v, list) else title(v)) for k, v in cols.items()}
     missing = [LABELS[k] for k in ("eePf", "eeEsic", "uan", "ip") if k not in cols]
+    # No column is headed as the ESIC IP number: keep any column that mostly holds 10-digit numbers.
+    # The ESIC check uses one only if its numbers are found in the ECR (a phone number column won't be).
+    ip_candidates = []
+    if "ip" not in cols and people:
+        taken = {j for v in cols.values() for j in (v if isinstance(v, list) else [v])}
+        width = max((len(r) for r in body), default=0)
+        for j in range(width):
+            if j in taken or _has(_norm(title(j)), "mobile", "phone", "contact", "account", "bank", "aadhar", "aadhaar", "ifsc", "uan", "pan"):
+                continue
+            ids = {p["row"]: _id(body[p["row"] - head - 2][j], 10) if j < len(body[p["row"] - head - 2]) else "" for p in people}
+            if sum(1 for v in ids.values() if v) >= max(3, len(people) // 2):
+                ip_candidates.append({"col": j, "title": title(j), "ids": ids})
     return {"people": people, "columns": sorted(cols), "used": {LABELS.get(k, k): v for k, v in used.items()},
-            "headerRow": head + 1, "missing": missing, "basis": basis}
+            "headerRow": head + 1, "missing": missing, "basis": basis, "ipCandidates": ip_candidates}
+
+
+def _resolve_ip(wage, members):
+    """The sheet has no column headed as the ESIC IP number: use the unlabelled 10-digit column whose numbers the ECR knows.
+    Returns (wage, note)."""
+    cands = wage.get("ipCandidates") or []
+    if not cands:
+        return wage, ""
+    best = max(cands, key=lambda c: sum(1 for v in c["ids"].values() if v in members))
+    hits, n = sum(1 for v in best["ids"].values() if v in members), sum(1 for v in best["ids"].values() if v)
+    if hits < max(2, n * 0.3):
+        return wage, ""
+    people = []
+    for p in wage["people"]:
+        ip = best["ids"].get(p["row"], "")
+        people.append(dict(p, ip=ip, ipRaw=ip, ipNote="" if ip else "No ESIC IP number on the wage sheet"))
+    used = dict(wage["used"], **{LABELS["ip"]: best["title"] or "column %d" % (best["col"] + 1)})
+    wage = dict(wage, people=people, used=used, missing=[m for m in wage["missing"] if m != LABELS["ip"]], columns=sorted(set(wage["columns"]) | {"ip"}))
+    return wage, ("No column is headed as the ESIC IP number, so the IP numbers were read from column “%s” (column %d): %d of its %d numbers are in the ESIC ECR."
+                  % (best["title"], best["col"] + 1, hits, n))
 
 
 def _resolve_basis(kind, wage, members):
@@ -631,6 +663,9 @@ def _suggest(person_id, name, members, amount, key, name_keys):
 def _compare(kind, wage, ecr):
     pf = kind == "pf"
     idk, rawk, notek = ("uan", "uanRaw", "uanNote") if pf else ("ip", "ipRaw", "ipNote")
+    ip_note = ""
+    if not pf:
+        wage, ip_note = _resolve_ip(wage, ecr["members"])
     name_keys = {}
     if any(not p[idk] or p[idk] not in ecr["members"] for p in wage["people"]):
         name_keys = {mid: _name_key(m["name"]) for mid, m in ecr["members"].items()}
@@ -674,8 +709,8 @@ def _compare(kind, wage, ecr):
             rows.append(dict(base, status="no_id", ecr=None, remitted=None, diff=None, note=p[notek], hints=hints))
     out = _summary(kind, rows, ecr["info"], wage)
     out["ecrEstablishments"] = _establishments(kind, rows, ecr)
-    if basis_note:
-        out["wageNote"] = basis_note
+    if basis_note or ip_note:
+        out["wageNote"] = " ".join(x for x in (ip_note, basis_note) if x)
     return out
 
 
@@ -743,9 +778,74 @@ def _summary(kind, rows, info, wage):
 
 # ---------- whole-folder runs: every ECR pooled into one lookup ----------
 
-def read_ecr(raw):
-    """('pf' | 'esic', parsed ECR), or (None, reason) for a PDF that is neither (challans, receipts)."""
+def _sheets_of(raw, filename):
+    """Every sheet of a .csv / .xls / .xlsx as lists of cells."""
+    if (filename or "").lower().endswith(".csv"):
+        import csv
+        return [[list(r) for r in csv.reader(io.StringIO(raw.decode("utf-8-sig", errors="replace")))]]
+    if raw[:4] == b"\xd0\xcf\x11\xe0":
+        import xlrd
+        book = xlrd.open_workbook(file_contents=raw)
+        return [[sh.row_values(i) for i in range(sh.nrows)] for sh in book.sheets()]
+    import openpyxl
+    book = openpyxl.load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
+    return [[list(r) for r in ws.iter_rows(values_only=True)] for ws in book.worksheets]
+
+
+_ESIC_TABLE_COLS = {"ip": ("ipno", "ipnumber", "insurancenumber"), "name": ("ipname", "name"), "days": ("nodayswork", "noofdays", "days"),
+                    "wages": ("totalwages", "wages", "totalmonthlywages"), "contribution": ("ipcontribution",), "reason": ("reason",)}
+
+
+def read_esic_ecr_table(raw, filename=""):
+    """ESIC 'View Contribution History' exported as CSV / Excel: IPNo | IPName | NoDaysWork | TotalWages | IPContribution | REASON.
+    Returns the same shape as read_esic_ecr, or None when the file isn't one."""
+    try:
+        sheets = _sheets_of(raw, filename)
+    except Exception:
+        return None
+    for rows in sheets:
+        info, cols, members, seen, repeated = {}, None, {}, set(), 0
+        for row in rows:
+            cells = [_clean(c) for c in row]
+            line = " ".join(cells)
+            m = re.search(r"Employer\s*Code\s*:?\s*(\d{17})", line, re.I)
+            if m:
+                info["employerCode"] = m.group(1)
+            m = re.search(r"Contribution\s*Period\s*:?\s*([A-Za-z]{3,9}\s*-?\s*\d{4})", line, re.I)
+            if m:
+                info["period"] = re.sub(r"[\s-]", "", m.group(1))
+            keys = [re.sub(r"[^a-z]", "", c.lower()) for c in cells]
+            if cols is None:
+                found = {f: next((i for i, k in enumerate(keys) if k in names), None) for f, names in _ESIC_TABLE_COLS.items()}
+                if found["ip"] is not None and found["contribution"] is not None:
+                    cols = found
+                continue
+            get = lambda f: cells[cols[f]] if cols[f] is not None and cols[f] < len(cells) else ""
+            ip = _id(get("ip"), 10)
+            if not ip:
+                continue
+            days, wages, contrib = _num(get("days")) or 0, _num(get("wages")) or 0.0, _num(get("contribution")) or 0.0
+            sig = (ip, days, wages, contrib)
+            if sig in seen:
+                repeated += 1
+                continue
+            seen.add(sig)
+            reason = get("reason")
+            mm = members.setdefault(ip, {"ip": ip, "name": get("name"), "reason": "" if reason in ("-", "--") else reason,
+                                         "days": 0, "wages": 0.0, "contribution": 0.0, "lines": 0})
+            mm.update(days=mm["days"] + int(days), wages=mm["wages"] + wages, contribution=mm["contribution"] + contrib, lines=mm["lines"] + 1)
+        if members:
+            info["pages"], info["repeatedRows"], info["members"], info["format"] = 1, repeated, len(members), "table"
+            return {"info": info, "members": members}
+    return None
+
+
+def read_ecr(raw, filename=""):
+    """('pf' | 'esic', parsed ECR), or (None, reason) for a file that is neither (challans, receipts, wage sheets)."""
     import fitz
+    if raw[:5] != b"%PDF-" and re.search(r"\.(csv|xlsx|xlsm|xls)$", filename or "", re.I):
+        t = read_esic_ecr_table(raw, filename)
+        return ("esic", t) if t else (None, "Not an ECR")
     try:
         doc = fitz.open(stream=raw, filetype="pdf")
         first = doc[0].get_text() if doc.page_count else ""

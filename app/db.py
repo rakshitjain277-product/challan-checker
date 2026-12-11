@@ -53,7 +53,16 @@ create table if not exists wage_map (
   customer text, warehouse text, vendor text,
   saved_at text
 );
+create table if not exists settings (
+  key text primary key,         -- e.g. "billing": when vendor bills are due on EMS (used in the vendor rating)
+  value text not null,          -- JSON
+  saved_at text, saved_by text
+);
 """
+
+# Bills for a month of service are due on EMS by day `dueDay` of the month `dueAfter` months later
+# (Aug 2026 service, dueAfter 2 → October 2026); each day late takes `latePenalty` points off 100.
+DEFAULT_SETTINGS = {"billing": {"dueDay": 15, "dueAfter": 2, "latePenalty": 10}}
 
 
 def connect():
@@ -185,6 +194,20 @@ def latest_bulk_run():
 def delete_bulk_run(run_id):
     with _lock, con():
         return con().execute("delete from bulk_runs where id = ?", (run_id,)).rowcount
+
+
+def settings():
+    out = {k: dict(v) for k, v in DEFAULT_SETTINGS.items()}
+    for r in con().execute("select * from settings"):
+        out[r["key"]] = dict(out.get(r["key"], {}), **json.loads(r["value"]), savedAt=r["saved_at"], savedBy=r["saved_by"] or "")
+    return out
+
+
+def save_setting(key, value, saved_by=""):
+    with _lock, con():
+        con().execute("insert or replace into settings(key, value, saved_at, saved_by) values (?,?,?,?)",
+                      (key, json.dumps(value, ensure_ascii=False), now(), saved_by))
+    return settings()
 
 
 def wage_map():

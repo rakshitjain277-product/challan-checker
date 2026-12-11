@@ -37,7 +37,21 @@ def health():
 @app.get("/api/data")
 def data():
     return {"invoices": db.invoices(), "checks": db.checks(), "lastSync": db.last_sync(),
-            "ecr": db.ecr_results(), "wageMap": db.wage_map()}
+            "ecr": db.ecr_results(), "wageMap": db.wage_map(), "settings": db.settings()}
+
+
+class BillingRule(BaseModel):
+    """When vendor bills are due on EMS, used for the bill-upload part of the vendor rating."""
+    dueDay: int = Field(ge=1, le=31)            # day of the month (past the month's end means its last day)
+    dueAfter: int = Field(ge=0, le=3)           # months after the month of service
+    latePenalty: float = Field(ge=0, le=100)    # points off 100 per day late
+    savedBy: str = Field(default="", max_length=80)
+
+
+@app.put("/api/settings/billing")
+def save_billing_rule(body: BillingRule):
+    rule = body.model_dump(exclude={"savedBy"})
+    return db.save_setting("billing", rule, body.savedBy)
 
 
 class EcrResultBody(BaseModel):
@@ -238,7 +252,10 @@ def employee_compliance(kind: Literal["pf", "esic"], body: ComplianceBody):
         raw = compliance.decode(body.ecr.data, label)
         if kind == "pf":
             return compliance.check_pf(wage, compliance.read_pf_ecr(raw))
-        return compliance.check_esic(wage, compliance.read_esic_ecr(raw))
+        table = compliance.read_esic_ecr_table(raw, body.ecr.name) if raw[:5] != b"%PDF-" else None
+        if raw[:5] != b"%PDF-" and not table:
+            raise compliance.ComplianceError("not_esic_ecr", "That file doesn’t look like an ESIC contribution history (ECR).")
+        return compliance.check_esic(wage, table or compliance.read_esic_ecr(raw))
     except compliance.ComplianceError as e:
         raise HTTPException(400, {"code": e.code, "message": e.message})
 
@@ -276,8 +293,8 @@ def batch_ecr(body: BatchFile):
     """Add one PDF from the ECR folder to the run's pool. Challans and other PDFs are skipped."""
     b = _batch(body.batch, create=True)
     try:
-        raw = compliance.decode(body.data, "PDF")
-        kind, parsed = compliance.read_ecr(raw)
+        raw = compliance.decode(body.data, "ECR file")
+        kind, parsed = compliance.read_ecr(raw, body.name)
     except compliance.ComplianceError as e:
         return {"name": body.name, "kind": None, "skipped": e.message}
     if not kind:

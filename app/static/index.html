@@ -36,6 +36,11 @@ h2 { margin: 0; font-size: 18px; font-weight: 800; }
 .num { font-variant-numeric: tabular-nums; }
 
 .filters { display: flex; flex-wrap: wrap; gap: 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 14px 18px; }
+.link-btn { background: none; border: 0; padding: 0; font: inherit; font-size: 13px; font-weight: 800; color: var(--accent); cursor: pointer; text-align: left; align-self: flex-start; }
+.link-btn:hover { text-decoration: underline; }
+.bill-form { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; }
+.bill-form label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-weight: 800; color: var(--muted); flex: 0 1 230px; }
+.bill-form input.text { width: 100%; box-sizing: border-box; }
 .filters label, label.field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-weight: 800; color: var(--muted); flex: 1 1 200px; min-width: 0; }
 select, input.text { min-height: 44px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; font: inherit; font-size: 15px; font-weight: 700; color: var(--ink); background: var(--bg); }
 
@@ -481,7 +486,7 @@ dialog::backdrop { background: rgba(20, 16, 30, .5); }
         <div class="upload" role="button" tabindex="0" data-slot="pf" aria-describedby="slot-pf">
           <span class="eyebrow">2 · PF ECR</span><span id="slot-pf" class="covers">EPFO return statement · PDF</span></div>
         <div class="upload" role="button" tabindex="0" data-slot="esic" aria-describedby="slot-esic">
-          <span class="eyebrow">3 · ESIC ECR</span><span id="slot-esic" class="covers">ESIC contribution history · PDF</span></div>
+          <span class="eyebrow">3 · ESIC ECR</span><span id="slot-esic" class="covers">ESIC contribution history · PDF, or the portal’s CSV / Excel export</span></div>
       </div>
       <input type="file" id="emp-file" hidden>
       <div class="row">
@@ -578,6 +583,19 @@ dialog::backdrop { background: rgba(20, 16, 30, .5); }
       </div>
       <p class="msg" id="exp-msg" role="status" aria-live="polite"></p>
     </section>
+    <section class="page-section" aria-labelledby="bill-h" id="bill-rule">
+      <div><h2 id="bill-h">Bill submission due date on EMS</h2>
+        <p class="sub">When a vendor’s bill must be on EMS. The vendor rating scores each bill 100 when it is uploaded by this date, less for each day late. One rule for everyone, saved on the server.</p></div>
+      <form class="bill-form" id="bill-form" aria-label="Bill submission rule">
+        <label for="bill-day">Due by day <input class="text" type="number" id="bill-day" min="1" max="31" step="1" required></label>
+        <label for="bill-after">of <select id="bill-after">
+          <option value="0">the month of service</option><option value="1">the month after service</option>
+          <option value="2">the 2nd month after service</option><option value="3">the 3rd month after service</option></select></label>
+        <label for="bill-pen">Points off per day late <input class="text" type="number" id="bill-pen" min="0" max="100" step="1" required></label>
+        <div class="row"><button class="btn primary" type="submit" id="bill-save">Save rule</button><button class="btn" type="button" id="bill-undo">Undo changes</button></div>
+      </form>
+      <p class="covers" id="bill-note" role="status" aria-live="polite"></p>
+    </section>
     <section class="page-section" aria-labelledby="loc-h">
       <div class="result-head"><h2 id="loc-h">Locations</h2><span class="covers" id="loc-count"></span></div>
       <div id="s-locations" style="display: flex; flex-direction: column; gap: 10px"></div>
@@ -608,7 +626,7 @@ dialog::backdrop { background: rgba(20, 16, 30, .5); }
       <form class="weights" id="a-weights" aria-label="Rating weights">
         <label>Manpower count <span><input type="number" min="0" max="100" step="5" data-w="man"> %</span></label>
         <label>PF &amp; ESIC compliance <span><input type="number" min="0" max="100" step="5" data-w="comp"> %</span></label>
-        <label>Bill on EMS by the 15th <span><input type="number" min="0" max="100" step="5" data-w="time"> %</span></label>
+        <label><span id="w-time-l">Bill on EMS on time</span> <span><input type="number" min="0" max="100" step="5" data-w="time"> %</span></label>
         <span class="covers" id="w-note"></span>
       </form>
       <div class="tbl-wrap"><table class="ana" aria-label="Vendor rating"><thead><tr><th class="r">#</th><th>Vendor</th><th>Rating</th><th>Manpower</th><th>PF &amp; ESIC compliance</th><th>Bill upload on EMS</th></tr></thead>
@@ -984,7 +1002,7 @@ dialog::backdrop { background: rgba(20, 16, 30, .5); }
   async function load() {
     const d = await api("/api/data");
     state.invoices = d.invoices; state.checks = d.checks; state.lastSync = d.lastSync;
-    state.ecr = d.ecr || []; state.wageMap = d.wageMap || {};
+    state.ecr = d.ecr || []; state.wageMap = d.wageMap || {}; state.settings = d.settings || {};
     render();
     if (typeof renderLinks === "function") renderLinks();
     if (typeof restoreRun === "function") restoreRun();   // the last bulk run, with sheets not linked yet
@@ -1224,7 +1242,7 @@ dialog::backdrop { background: rgba(20, 16, 30, .5); }
   const SLOTS = {
     wage: { label: "wage sheet", ok: /\.(xlsx|xlsm|xls|csv)$/i, hint: "UAN/ESIC-wise wage sheet · .xlsx, .xls or .csv" },
     pf: { label: "PF ECR", ok: /\.pdf$/i, hint: "EPFO return statement · PDF" },
-    esic: { label: "ESIC ECR", ok: /\.pdf$/i, hint: "ESIC contribution history · PDF" }
+    esic: { label: "ESIC ECR", ok: /\.(pdf|csv|xlsx|xls)$/i, hint: "ESIC contribution history · PDF, or the portal’s CSV / Excel export" }
   };
   const STATUS = {
     fail: { label: "Short paid", tone: "fail" }, missing: { label: "Not in ECR", tone: "fail" },
@@ -1280,10 +1298,16 @@ dialog::backdrop { background: rgba(20, 16, 30, .5); }
     }
   }
 
-  function empColumns(kind, pooled) {
+  // Vendor, customer and warehouse of the wage sheet behind a result: its saved or suggested link
+  function placeOf(key) {
+    const sh = sheetList().find((x) => x.keys.includes(key)), L = sh ? linkFor(sh) : null;
+    return { vendor: (L && L.vendor) || "", customer: (L && L.customer) || "", warehouse: (L && L.warehouse) || "" };
+  }
+  function empColumns(kind, pooled, key) {
     // [header, value(row), right-aligned?]
     const ecr = (r, k) => (r.ecr ? r.ecr[k] : null);
-    const common = [["Row", (r) => r.row, true], ["Emp. code", (r) => r.code], ["Name (wage sheet)", (r) => r.name], ["Name (ECR)", (r) => ecr(r, "name") || "—"]];
+    const pl = key ? placeOf(key) : { vendor: "", customer: "", warehouse: "" };
+    const common = [["Row", (r) => r.row, true], ["Vendor", () => pl.vendor || "—"], ["Customer", () => pl.customer || "—"], ["Warehouse", () => pl.warehouse || "—"], ["Emp. code", (r) => r.code], ["Name (wage sheet)", (r) => r.name], ["Name (ECR)", (r) => ecr(r, "name") || "—"]];
     const remarks = ["Remarks", (r) => [r.note, r.ecr && r.ecr.reason ? "ECR reason: " + r.ecr.reason : "", ...(r.hints || []).map((h) => `Possible match in ECR: ${h.id} ${h.name} (${rs(h.amount)}), ${h.why}`)].filter(Boolean).join("; ")];
     const diff = ["Difference", (r) => r.diff, true];
     return (kind === "pf"
@@ -1342,7 +1366,7 @@ dialog::backdrop { background: rgba(20, 16, 30, .5); }
       ${sumRow(kind === "pf" ? "Contribution remitted in ECR" : "Remitted in ECR (IP contribution + employer share)", rs(s.remitted))}
       <tr class="total"><th scope="row">Total shortfall</th><td class="r num">${rs(s.shortfall)}</td></tr></tbody></table></div>`;
     // Remarks get a full-width line under the employee instead of a narrow last column that scrolls out of view
-    const allCols = empColumns(kind, !!info.pooled), remarkOf = allCols.find(([h]) => h === "Remarks")[1];
+    const allCols = empColumns(kind, !!info.pooled, key), remarkOf = allCols.find(([h]) => h === "Remarks")[1];
     const cols = allCols.filter(([h]) => h !== "Remarks"), q = (emp.query[key] || "").trim().toLowerCase();
     const match = (r) => !q || [r.name, r.code, r.uan, r.ip, r.ecr && r.ecr.name].some((v) => String(v || "").toLowerCase().includes(q));
     const groups = ORDER.map((st) => {
@@ -1383,11 +1407,11 @@ dialog::backdrop { background: rgba(20, 16, 30, .5); }
   }
   function csvLines(keys, kind, withSheet) {
     const pooled = keys.some((k) => emp.results[k] && emp.results[k].info && emp.results[k].info.pooled);
-    const cols = empColumns(kind, pooled);
-    const head = (withSheet ? ["Wage sheet"] : []).concat(["Status"], cols.map(([h]) => h));
+    const head = (withSheet ? ["Wage sheet"] : []).concat(["Status"], empColumns(kind, pooled).map(([h]) => h));
     const lines = [head.map(csvCell).join(",")];
     for (const k of keys) {
       const res = emp.results[k]; if (!res || !res.rows) continue;
+      const cols = empColumns(kind, pooled, k);
       for (const r of res.rows) lines.push((withSheet ? [res.wageName] : []).concat([STATUS[r.status].label], cols.map(([, f]) => { const v = f(r); return v === "—" ? "" : v; })).map(csvCell).join(","));
     }
     return lines;
@@ -1400,7 +1424,7 @@ dialog::backdrop { background: rgba(20, 16, 30, .5); }
 
   document.querySelectorAll(".upload[data-slot]").forEach((el) => {
     const slot = el.getAttribute("data-slot");
-    const open = () => { emp.slot = slot; fileInput.accept = slot === "wage" ? ".xlsx,.xlsm,.xls,.csv" : ".pdf,application/pdf"; fileInput.click(); };
+    const open = () => { emp.slot = slot; fileInput.accept = slot === "wage" ? ".xlsx,.xlsm,.xls,.csv" : slot === "esic" ? ".pdf,.csv,.xlsx,.xls" : ".pdf,application/pdf"; fileInput.click(); };
     el.addEventListener("click", open);
     el.addEventListener("keydown", (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); open(); } });
     el.addEventListener("dragover", (ev) => { ev.preventDefault(); el.classList.add("over"); });
@@ -1421,6 +1445,8 @@ dialog::backdrop { background: rgba(20, 16, 30, .5); }
   /* ---------- whole folders: every ECR pooled, every wage sheet checked ---------- */
   const bat = { files: { wage: [], ecr: [] }, running: false, step: "", done: 0, total: 0, sheets: [], ecrLog: [], error: null, at: null };
   const WAGE_RE = /\.(xlsx|xlsm|xls|csv)$/i, PDF_RE = /\.pdf$/i;
+  // ESIC portal "View Contribution History" exports (CSV / Excel) are ECRs, wherever they sit: any .csv, or a sheet named like an ECR
+  const maybeEcrTable = (f) => /\.csv$/i.test(f.name) || (WAGE_RE.test(f.name) && /\becr\b|contribution/i.test(f.name));
   const siteAcc = new Map();   // open/closed location rows in the "All sites" table, kept across redraws
   const relName = (f) => f.relPath || f.webkitRelativePath || f.name;
 
@@ -1546,14 +1572,14 @@ dialog::backdrop { background: rgba(20, 16, 30, .5); }
     return out;
   }
   function setFolder(slot, list) {
-    const keep = (f) => !/(^|\/)~\$/.test(relName(f)) && (slot === "wage" ? WAGE_RE : PDF_RE).test(f.name);
+    const keep = (f) => !/(^|\/)~\$/.test(relName(f)) && (slot === "wage" ? WAGE_RE.test(f.name) : PDF_RE.test(f.name) || maybeEcrTable(f));
     bat.files[slot] = [...list].filter(keep).sort((a, b) => relName(a).localeCompare(relName(b)));
     renderBatch();
     if (bat.restored && !bat.running) runFiles.save(bat.runId);   // re-picked for a restored run: keep them for the next reload
   }
   function folderLabel(slot) {
     const list = bat.files[slot];
-    if (!list.length) return slot === "wage" ? "Folder of wage sheets · .xlsx, .xls, .csv" : "Folder of ECR PDFs · subfolders are read too; challans are skipped";
+    if (!list.length) return slot === "wage" ? "Folder of wage sheets · .xlsx, .xls, .csv" : "Folder of ECR PDFs (ESIC CSV exports too) · subfolders are read too; challans are skipped";
     const root = (relName(list[0]).split("/")[0] || "").trim();
     const mb = list.reduce((s, f) => s + f.size, 0);
     return `<span class="fname">${esc(root && relName(list[0]).includes("/") ? root : "Selected files")}</span><br>${list.length} ${slot === "wage" ? "wage sheet" : "PDF"}${list.length === 1 ? "" : "s"} · ${kb(mb)} · click or drop to replace`;
@@ -1567,17 +1593,32 @@ dialog::backdrop { background: rgba(20, 16, 30, .5); }
     for (const k of Object.keys(emp.results)) if (/^b\d+-/.test(k)) { delete emp.results[k]; delete emp.query[k]; }
     renderBatch();
     try {
+      const readEcr = async (f) => {
+        try { return await api("/api/batch/ecr", { method: "POST", body: JSON.stringify({ batch: id, name: relName(f), data: await asDataUrl(f) }) }); }
+        catch (e) { return { name: relName(f), kind: null, skipped: e.message || "Couldn’t read this file" }; }
+      };
+      const inEcr = new Set(bat.files.ecr.map(relName)), readAsEcr = new Set();
       for (const f of bat.files.ecr) {
         bat.step = "Reading ECR " + relName(f);
         renderBatch();
-        let r;
-        try { r = await api("/api/batch/ecr", { method: "POST", body: JSON.stringify({ batch: id, name: relName(f), data: await asDataUrl(f) }) }); }
-        catch (e) { r = { name: relName(f), kind: null, skipped: e.message || "Couldn’t read this file" }; }
+        const r = await readEcr(f);
         bat.ecrLog.push(r); bat.done++;
+        if (r.kind) readAsEcr.add(relName(f));
+      }
+      // ESIC ECR exports dropped in the wage sheet folder: pool them as ECRs and don't check them as wage sheets.
+      // In one combined folder a CSV is in both lists: once it reads as an ECR above, it isn't a wage sheet.
+      const ecrInWage = new Set(bat.files.wage.filter((f) => readAsEcr.has(relName(f))));
+      bat.total -= ecrInWage.size;
+      for (const f of bat.files.wage.filter((f) => maybeEcrTable(f) && !inEcr.has(relName(f)))) {
+        bat.step = "Looking for ECRs: " + relName(f);
+        renderBatch();
+        const r = await readEcr(f);
+        if (r.kind) { bat.ecrLog.push(r); ecrInWage.add(f); bat.total--; }
       }
       const pfFiles = bat.ecrLog.filter((r) => r.kind === "pf").length, esicFiles = bat.ecrLog.filter((r) => r.kind === "esic").length;
       if (!pfFiles && !esicFiles) throw { message: "No PF or ESIC ECR was found in the ECR folder. Check that it holds the EPFO return statements and ESIC contribution histories." };
       for (const [i, f] of bat.files.wage.entries()) {
+        if (ecrInWage.has(f)) continue;
         bat.step = "Checking " + relName(f);
         renderBatch();
         let r;
@@ -2458,7 +2499,8 @@ dialog::backdrop { background: rgba(20, 16, 30, .5); }
     }
     document.getElementById("s-tiles").innerHTML = `
       <div class="tile"><span class="eyebrow">Locations · vendors</span><span class="big num">${locs.size} <small>· ${all.length} vendor line items</small></span>
-        <span class="note">${overallNote}</span></div>` + activeTP().map(tpTile).join("");
+        <span class="note">${overallNote}</span></div>` + activeTP().map(tpTile).join("") + billTile();
+    renderBillRule();
     renderExportCounts();
     renderHeat(months);
 
@@ -2701,6 +2743,75 @@ dialog::backdrop { background: rgba(20, 16, 30, .5); }
     }
   });
 
+  /* ===================== Bill submission rule (set on the summary page, used by the vendor rating) ===================== */
+  const BILL_DEFAULT = { dueDay: 15, dueAfter: 2, latePenalty: 10 };
+  function billRule() { return Object.assign({}, BILL_DEFAULT, (state.settings || {}).billing || {}); }
+  // The date a bill for this invoice month must be on EMS (YYYY-MM-DD). Invoice month = month of service + 1;
+  // a due day past the month's end (31 in a 30-day month) means its last day.
+  function billDue(invMonth, rule = billRule()) {
+    const ym = addMonth(addMonth(invMonth, -1), +rule.dueAfter), [y, m] = ym.split("-").map(Number);
+    return `${ym}-${String(Math.min(+rule.dueDay, new Date(y, m, 0).getDate())).padStart(2, "0")}`;
+  }
+  const ordinal = (n) => n + ([11, 12, 13].includes(n % 100) ? "th" : ({ 1: "st", 2: "nd", 3: "rd" }[n % 10] || "th"));
+  const dLong = (ymd) => new Date(ymd + "T00:00:00").toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+  function billRuleText(rule = billRule()) {
+    const of = ["the month of service", "the month after service", "the 2nd month after service", "the 3rd month after service"][+rule.dueAfter];
+    return `by the ${ordinal(+rule.dueDay)} of ${of}`;
+  }
+  // Bills for one invoice month and set of customers: how many were on EMS by the due date
+  function billTally(invMonth, keep = () => true) {
+    const due = billDue(invMonth), seen = new Map();
+    for (const i of activeInvoices().filter((i) => i.month === invMonth && keep(i))) seen.set(i.emsId || i.id, i.uploadedAt || null);
+    const dated = [...seen.values()].filter(Boolean);
+    return { due, all: seen.size, dated: dated.length, onTime: dated.filter((u) => u.slice(0, 10) <= due).length };
+  }
+  // Summary tile: this month's bills (for the chosen customers) on EMS by the due date
+  function billTile() {
+    const t = billTally(sum.month, (i) => custOk(i.customer));
+    const big = t.dated ? `${t.onTime} <small>of ${t.dated}</small>` : "—";
+    const note = !t.all ? "No bills this month" : !t.dated ? "Upload dates arrive with the next Refresh from EMS"
+      : `uploaded by ${dLong(t.due)}${t.dated < t.all ? ` · ${t.all - t.dated} without an upload date` : ""}`;
+    return `<div class="tile"><span class="eyebrow">Bills on EMS on time</span><span class="big num">${big}</span><span class="note">${note}</span>
+      <button class="link-btn" type="button" data-go-bill>Change due date</button></div>`;
+  }
+  document.addEventListener("click", (ev) => {
+    if (!ev.target.closest("[data-go-bill]")) return;
+    document.getElementById("bill-rule").scrollIntoView({ behavior: "smooth", block: "start" });
+    setTimeout(() => document.getElementById("bill-day").focus({ preventScroll: true }), 400);
+  });
+  function renderBillRule() {
+    const r = billRule(), saved = (state.settings || {}).billing || {};
+    const day = document.getElementById("bill-day"), after = document.getElementById("bill-after"), pen = document.getElementById("bill-pen");
+    if (!day) return;
+    // Keep what the user is typing; fill the fields when they aren't being edited
+    const form = document.getElementById("bill-form");
+    if (!form.contains(document.activeElement) && !form.dataset.dirty) { day.value = r.dueDay; after.value = String(r.dueAfter); pen.value = r.latePenalty; }
+    const draft = { dueDay: Math.max(1, Math.min(31, Math.round(+day.value || r.dueDay))), dueAfter: +after.value, latePenalty: Math.max(0, Math.min(100, +pen.value || 0)) };
+    const m = sum.month || state.month;
+    const ex = m ? `${svcLabel(m)} service: due ${dLong(billDue(m, draft))}. ` : "";
+    const who = saved.savedAt ? ` Last saved ${when(saved.savedAt)}${saved.savedBy ? " by " + saved.savedBy : ""}.` : " Using the default rule.";
+    const lateDays = draft.latePenalty ? Math.ceil(100 / draft.latePenalty) : null;
+    document.getElementById("bill-note").textContent = (form.dataset.dirty ? "Not saved yet. " : "") + ex
+      + `Bills are due ${billRuleText(draft)}; ${draft.latePenalty ? `each day late takes ${draft.latePenalty} point${draft.latePenalty === 1 ? "" : "s"} off 100 (${lateDays} day${lateDays === 1 ? "" : "s"} late scores 0)` : "lateness isn’t penalised"}.` + who;
+    document.getElementById("bill-undo").hidden = !form.dataset.dirty;
+  }
+  document.getElementById("bill-form").addEventListener("input", (ev) => { ev.currentTarget.dataset.dirty = "1"; renderBillRule(); });
+  document.getElementById("bill-undo").addEventListener("click", () => { delete document.getElementById("bill-form").dataset.dirty; document.activeElement.blur(); renderBillRule(); });
+  document.getElementById("bill-form").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const form = ev.currentTarget, btn = document.getElementById("bill-save"), note = document.getElementById("bill-note");
+    const body = { dueDay: Math.round(+document.getElementById("bill-day").value), dueAfter: +document.getElementById("bill-after").value,
+      latePenalty: +document.getElementById("bill-pen").value, savedBy: store.get("cc-me", "") };
+    btn.disabled = true; btn.textContent = "Saving…";
+    try {
+      state.settings = await api("/api/settings/billing", { method: "PUT", body: JSON.stringify(body) });
+      delete form.dataset.dirty; document.activeElement.blur();
+      renderSummaryPage(); renderAnalytics();
+      btn.textContent = "Saved";
+    } catch (e) { note.textContent = "Couldn’t save: " + (e.message || "the server refused the rule."); btn.textContent = "Save rule"; }
+    finally { btn.disabled = false; setTimeout(() => { btn.textContent = "Save rule"; }, 2500); }
+  });
+
   /* ===================== Page 4: vendor analytics ===================== */
   const a0 = store.get("cc-ana", {}) || {};
   const ana = { customer: a0.customer || "", month: a0.month || null, w: Object.assign({ man: 50, comp: 30, time: 20 }, a0.w || {}) };
@@ -2736,7 +2847,7 @@ dialog::backdrop { background: rgba(20, 16, 30, .5); }
       const v = get(i.vendor), k = i.emsId || i.id;
       if (!v.inv.has(k)) v.inv.set(k, { uploadedAt: i.uploadedAt || null, invoiceNo: i.invoiceNo, warehouse: i.warehouse });
     }
-    const deadline = addMonth(month, 1) + "-15";
+    const deadline = billDue(month), penalty = +billRule().latePenalty;
     const out = [...V.values()].map((v) => {
       const manpower = [...v.sheets.values()].reduce((a, b) => a + b, 0);
       // Vendor's all-India headcount: PF "Total Members" per establishment; ESIC IPs only when no PF ECR was found
@@ -2749,7 +2860,7 @@ dialog::backdrop { background: rgba(20, 16, 30, .5); }
       const comp = emp ? (v.pf.ok + v.esic.ok) / emp * 100 : null;
       const inv = [...v.inv.values()], dated = inv.filter((x) => x.uploadedAt);
       const late = dated.map((x) => Math.max(0, Math.round((new Date(x.uploadedAt.slice(0, 10)) - new Date(deadline)) / 864e5)));
-      const time = dated.length ? late.reduce((a, d) => a + Math.max(0, 100 - 10 * d), 0) / dated.length : null;
+      const time = dated.length ? late.reduce((a, d) => a + Math.max(0, 100 - penalty * d), 0) / dated.length : null;
       const lastUp = dated.map((x) => x.uploadedAt).sort().pop() || null;
       return { vendor: v.vendor, manpower, locs: [...v.locs].sort(), total, totalHow, pf: v.pf, esic: v.esic, comp,
         invoices: inv.length, dated: dated.length, onTime: late.filter((d) => d === 0).length, maxLate: late.length ? Math.max(...late) : 0, lastUp, time, deadline };
@@ -2835,7 +2946,7 @@ dialog::backdrop { background: rgba(20, 16, 30, .5); }
       <div class="tile"><span class="eyebrow">Vendors</span><span class="big num">${withMan.length}</span><span class="note">with manpower data${noSheet.length ? ` · ${noSheet.length} more billed without a linked wage sheet` : ""}</span></div>
       <div class="tile"><span class="eyebrow">Largest dependence</span><span class="big num">${top ? pct(top.share) : "—"}</span><span class="note">${top ? esc(top.vendor) + " · " + nIN(top.manpower) + " employees" : "No wage sheet linked yet"}</span></div>
       <div class="tile"><span class="eyebrow">PF &amp; ESIC compliance</span><span class="big num">${emp ? pct(ok / emp * 100) : "—"}</span><span class="note">${emp ? `${nIN(ok)} of ${nIN(emp)} employee checks paid correctly` : "No ECR results saved"}</span></div>
-      <div class="tile"><span class="eyebrow">Bills on EMS by the 15th</span><span class="big num">${inv ? `${onT} <small>of ${inv}</small>` : "—"}</span><span class="note">${inv ? `invoices uploaded by 15 ${monthLabel(addMonth(ana.month, 1))}` : invAll ? "Upload dates arrive with the next Refresh from EMS" : "No invoices this month"}</span></div>`;
+      <div class="tile"><span class="eyebrow">Bills on EMS on time</span><span class="big num">${inv ? `${onT} <small>of ${inv}</small>` : "—"}</span><span class="note">${inv ? `invoices uploaded by ${dLong(billDue(ana.month))} · <a href="#summary">change the due date</a>` : invAll ? "Upload dates arrive with the next Refresh from EMS" : "No invoices this month"}</span></div>`;
 
     // Donut: up to 7 vendors in their own colour, the rest folded into "Other"
     const slots = slotsFor(ana.month, withMan.slice(0, PIE_SLOTS));
@@ -2882,7 +2993,7 @@ dialog::backdrop { background: rgba(20, 16, 30, .5); }
         <div class="tbl-wrap"><table class="ana" aria-label="Vendors not rated"><thead><tr><th class="r">#</th><th>Vendor</th><th>Rating</th><th>Manpower</th><th>PF &amp; ESIC compliance</th><th>Bill upload on EMS</th></tr></thead>
         <tbody>${unrated.map((v) => row(v, null)).join("")}</tbody></table></div>`;
     }
-    document.getElementById("rate-how").textContent = `How it’s scored: Manpower = the vendor’s employees against the largest vendor’s (largest = 100). Compliance = share of employee PF and ESIC checks paid in full in the ECR (₹0 due and ₹1 rounding count as paid). Bill upload = 100 when the invoice is on EMS by the 15th of the month after the invoice month, minus 10 per day late. A point with no data is left out and the others are re-weighted.`;
+    document.getElementById("rate-how").textContent = `How it’s scored: Manpower = the vendor’s employees against the largest vendor’s (largest = 100). Compliance = share of employee PF and ESIC checks paid in full in the ECR (₹0 due and ₹1 rounding count as paid). Bill upload = 100 when the invoice is on EMS ${billRuleText()}, minus ${billRule().latePenalty} per day late (set on the Compliance summary page). A point with no data is left out and the others are re-weighted.`;
   }
 
   // Hover: a slice (or its legend row) lights up, the rest dim, and a tooltip names it
